@@ -9,8 +9,12 @@ import torch
 from torch import nn
 
 from nano_rl.advantage import METHODS
+from nano_rl.loss import LOSSES, clip_loss
 from nano_rl.model import Policy
 from nano_rl.task import VOCAB, Addition, digit_log_softmax
+
+# The first sweep called this name. It is the symmetric clip.
+clipped_surrogate = clip_loss
 
 
 def stale_index(n_saved: int, lag: int) -> int:
@@ -84,6 +88,7 @@ def run(
     group: int = 8,
     lr: float = 3e-3,
     eps: float = 0.2,
+    loss: str = "clip",
     d_model: int = 64,
     n_layer: int = 2,
     task: Addition | None = None,
@@ -91,7 +96,10 @@ def run(
 ) -> dict:
     if method not in METHODS:
         raise ValueError(f"unknown method {method}")
+    if loss not in LOSSES:
+        raise ValueError(f"unknown loss {loss}")
     advantage_fn: Callable[[torch.Tensor], torch.Tensor] = METHODS[method]
+    loss_fn = LOSSES[loss]
     task = task or Addition()
     torch.manual_seed(seed)
     dev = torch.device(device)
@@ -123,9 +131,9 @@ def run(
         rewards = task.reward(answers, samples)
         advantage = advantage_fn(rewards).detach()
         logp = actor_logp(actor, prompts, samples)
-        loss, ratio = clipped_surrogate(logp, behavior, advantage, eps)
+        loss_value, ratio = loss_fn(logp, behavior, advantage, eps)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        loss_value.backward()
         torch.nn.utils.clip_grad_norm_(actor.parameters(), 1.0)
         opt.step()
         history.append(snapshot(actor))
@@ -144,6 +152,7 @@ def run(
 
     return {
         "method": method,
+        "loss": loss,
         "lag": lag,
         "seed": seed,
         "accuracy": accuracy,
