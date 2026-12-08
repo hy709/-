@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import torch
 
+import math
+
 from nano_rl.advantage import drgrpo, grpo, rloo
 from nano_rl.loop import clipped_surrogate, run, stale_index
+from nano_rl.loss import cispo_loss, dapo_loss, gspo_loss, sapo_loss
 from nano_rl.task import Addition
 
 
@@ -53,3 +56,44 @@ def test_same_weights_make_the_ratio_one():
     loss, ratio = clipped_surrogate(logp, logp, advantage, eps=0.2)
     assert torch.allclose(ratio, torch.ones_like(ratio))
     assert loss.ndim == 0
+
+
+def test_one_token_gspo_matches_the_symmetric_clip():
+    actor_logp = torch.tensor([-0.2, -1.0])
+    behavior_logp = torch.tensor([-0.4, -0.5])
+    advantage = torch.tensor([1.0, -0.5])
+    clip, clip_ratio = clipped_surrogate(actor_logp, behavior_logp, advantage, eps=0.2)
+    gspo, gspo_ratio = gspo_loss(actor_logp, behavior_logp, advantage, eps=0.2)
+    assert torch.allclose(clip, gspo)
+    assert torch.allclose(clip_ratio, gspo_ratio)
+
+
+def test_cispo_keeps_a_gradient_where_the_clip_drops_it():
+    behavior = torch.tensor([-2.0])
+    advantage = torch.tensor([1.0])
+    cispo_logp = torch.tensor([0.5], requires_grad=True)
+    cispo, _ = cispo_loss(cispo_logp, behavior, advantage, eps=0.2)
+    cispo.backward()
+    assert cispo_logp.grad is not None and float(cispo_logp.grad) != 0.0
+
+    clip_logp = torch.tensor([0.5], requires_grad=True)
+    clipped, _ = clipped_surrogate(clip_logp, behavior, advantage, eps=0.2)
+    clipped.backward()
+    assert clip_logp.grad is None or float(clip_logp.grad) == 0.0
+
+
+def test_sapo_gate_at_ratio_one_is_two_over_tau():
+    logp = torch.tensor([0.0])
+    loss, ratio = sapo_loss(logp, logp, torch.tensor([1.0]), eps=0.2)
+    assert torch.allclose(ratio, torch.ones_like(ratio))
+    assert torch.allclose(loss, torch.tensor(-2.0))
+
+
+def test_dapo_upper_clip_is_wider_than_the_symmetric_clip():
+    actor_logp = torch.tensor([math.log(1.25)])
+    behavior_logp = torch.tensor([0.0])
+    advantage = torch.tensor([1.0])
+    symmetric, _ = clipped_surrogate(actor_logp, behavior_logp, advantage, eps=0.2)
+    wider, _ = dapo_loss(actor_logp, behavior_logp, advantage, eps=0.2)
+    assert torch.allclose(symmetric, torch.tensor(-1.2))
+    assert torch.allclose(wider, torch.tensor(-1.25))
